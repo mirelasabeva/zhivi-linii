@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Живи Линии</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script type="text/javascript" src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#000; overflow:hidden; font-family:'Georgia',serif; color:#fff; }
+#canvas-container { position:fixed; inset:0; }
+#video-hidden { position:fixed; top:-9999px; width:640px; height:480px; }
+
+/* ── OVERLAY SCREENS ── */
+.screen {
+  position:fixed; inset:0; z-index:100;
+  display:flex; flex-direction:column;
+  align-items:center; justify-content:center;
+  gap:24px; transition:opacity 0.6s;
+}
+.screen.hidden { opacity:0; pointer-events:none; }
+
+/* START */
+#screen-start { background:rgba(0,0,0,0.92); }
+#screen-start h1 {
+  font-size:clamp(3rem,8vw,7rem); font-weight:300;
+  letter-spacing:0.4em; text-transform:uppercase;
+  text-align:center; line-height:1.15;
+}
+#screen-start p {
+  font-size:clamp(0.85rem,1.8vw,1.1rem);
+  color:rgba(255,255,255,0.38); letter-spacing:0.15em;
+  text-align:center; max-width:420px; line-height:1.8;
+}
+
+/* RECORDING */
+#screen-recording { background:transparent; pointer-events:none; }
+#countdown-ring {
+  position:fixed; top:28px; left:50%; transform:translateX(-50%);
+  display:flex; align-items:center; gap:14px;
+}
+#ring-svg { width:52px; height:52px; }
+#ring-bg   { fill:none; stroke:rgba(255,255,255,0.08); stroke-width:3; }
+#ring-prog { fill:none; stroke:#ff4400; stroke-width:3; stroke-linecap:round;
+  stroke-dasharray:126.9; stroke-dashoffset:0;
+  transform:rotate(-90deg); transform-origin:50% 50%; }
+#ring-num  { fill:#fff; font-size:15px; font-family:Georgia,serif;
+  text-anchor:middle; dominant-baseline:middle; }
+#ring-label { font-size:0.65rem; letter-spacing:0.35em; text-transform:uppercase;
+  color:rgba(255,255,255,0.4); }
+
+/* RESULT */
+#screen-result { background:rgba(0,0,0,0.0); justify-content:flex-end; padding-bottom:40px; }
+.result-card {
+  background:rgba(0,0,0,0.75); backdrop-filter:blur(12px);
+  border:1px solid rgba(255,255,255,0.1);
+  padding:32px 36px; width:min(420px, 90vw);
+  display:flex; flex-direction:column; gap:16px; align-items:center;
+}
+.result-card h2 { font-size:1rem; font-weight:300; letter-spacing:0.3em; text-transform:uppercase; color:rgba(255,255,255,0.7); }
+.result-card input {
+  width:100%; background:transparent; border:none;
+  border-bottom:1px solid rgba(255,255,255,0.2); color:#fff;
+  padding:10px 2px; font-size:1rem; font-family:'Georgia',serif;
+  outline:none; transition:border-color 0.3s; text-align:center;
+}
+.result-card input:focus { border-bottom-color:rgba(255,160,0,0.6); }
+.result-card input::placeholder { color:rgba(255,255,255,0.2); font-style:italic; }
+#send-status { font-size:0.78rem; min-height:20px; color:rgba(255,255,255,0.4); text-align:center; }
+.btn-row { display:flex; gap:10px; width:100%; margin-top:4px; }
+.btn {
+  flex:1; padding:12px 8px; font-family:'Georgia',serif;
+  font-size:0.75rem; letter-spacing:0.22em; text-transform:uppercase;
+  cursor:pointer; border:1px solid; transition:all 0.3s; background:transparent;
+}
+.btn-primary { border-color:rgba(255,140,0,0.5); color:#ffaa33; }
+.btn-primary:hover { background:rgba(255,140,0,0.15); }
+.btn-secondary { border-color:rgba(255,255,255,0.12); color:rgba(255,255,255,0.35); }
+.btn-secondary:hover { border-color:rgba(255,255,255,0.3); color:#fff; }
+
+/* SHARED BTN */
+.big-btn {
+  background:transparent; border:1px solid rgba(255,255,255,0.3);
+  color:#fff; padding:18px 56px; font-size:clamp(0.9rem,2vw,1.1rem);
+  letter-spacing:0.35em; text-transform:uppercase; cursor:pointer;
+  transition:all 0.4s; font-family:'Georgia',serif;
+}
+.big-btn:hover { background:rgba(255,255,255,0.06); border-color:rgba(255,255,255,0.65); }
+
+/* presence dot */
+#dot {
+  position:fixed; top:20px; right:22px; width:7px; height:7px;
+  border-radius:50%; background:#1a1a1a; z-index:200; display:none;
+}
+#dot.on { display:block; background:#ff3300; animation:blink 2s ease-in-out infinite; }
+@keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.2} }
+</style>
+</head>
+<body>
+<video id="video-hidden" autoplay playsinline muted></video>
+<div id="canvas-container"></div>
+<div id="dot"></div>
+
+<!-- COUNTDOWN RING (shown during recording) -->
+<div id="countdown-ring" style="display:none; z-index:150; pointer-events:none;">
+  <svg id="ring-svg" viewBox="0 0 44 44">
+    <circle id="ring-bg"   cx="22" cy="22" r="20.2"/>
+    <circle id="ring-prog" cx="22" cy="22" r="20.2"/>
+    <text   id="ring-num"  x="22"  y="22">5</text>
+  </svg>
+  <span id="ring-label">записва</span>
+</div>
+
+<!-- SCREEN: START -->
+<div id="screen-start" class="screen">
+  <h1>Живи<br>Линии</h1>
+  <p>Застани пред екрана, движи се,<br>вдигни ръка — създай своя портрет</p>
+  <button class="big-btn" id="btn-start">Започни</button>
+</div>
+
+<!-- SCREEN: RECORDING (transparent — just shows canvas) -->
+<div id="screen-recording" class="screen hidden"></div>
+
+<!-- SCREEN: RESULT -->
+<div id="screen-result" class="screen hidden">
+  <div class="result-card">
+    <h2>Твоят портрет е готов</h2>
+    <input type="email" id="email-input" placeholder="твоят@имейл.com"/>
+    <div id="send-status"></div>
+    <div class="btn-row">
+      <button class="btn btn-secondary" id="btn-skip">Пропусни</button>
+      <button class="btn btn-primary"   id="btn-send">Изпрати ✦</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ── CLOUDINARY CONFIG ─────────────────────────────────────────
+// 1. Регистрирай се на cloudinary.com (безплатно)
+// 2. Dashboard → Cloud Name (горе вляво, нещо като "dxxxxxxx")
+// 3. Settings → Upload → Add upload preset → Unsigned → запази името
+const CLOUDINARY_CLOUD = 'dhceim1yw';   // примерно: 'dab12cd34'
+const CLOUDINARY_PRESET = 'ml_default'; // примерно: 'ml_default'
+
+
+const EMAILJS = {
+  publicKey:  'dZFn3O4tHLzVxLLrx',
+  serviceId:  'service_dsdkxto',
+  templateId: 'template_l8d2cew',
+};
+
+// ── PALETTE ───────────────────────────────────────────────────
+const PAL = [
+  [255,75,15],[255,165,0],[55,75,215],
+  [170,45,170],[215,70,130],[110,15,15],[240,240,240],
+];
+
+// ── FACE CONTOURS ─────────────────────────────────────────────
+const CONTOURS = {
+  oval:      [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109,10],
+  leftEye:   [33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246,33],
+  rightEye:  [362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398,362],
+  leftBrow:  [70,63,105,66,107,55,65,52,53,46],
+  rightBrow: [300,293,334,296,336,285,295,282,283,276],
+  noseBridge:[168,6,197,195,5],
+  noseBot:   [4,45,220,115,48,64,98,97,2,326,327,294,278,344,440,275,4],
+  lipsOut:   [61,146,91,181,84,17,314,405,321,375,291,308,324,318,402,317,14,87,178,88,95,61],
+  lipsIn:    [78,95,88,178,87,14,317,402,318,324,308,415,310,311,312,13,82,81,80,191,78],
+};
+const FW = { oval:2,leftEye:3,rightEye:3,leftBrow:2,rightBrow:2,noseBridge:1,noseBot:1,lipsOut:2,lipsIn:1 };
+const POSE_KEYS = [0,11,12,13,14,15,16,23,24,25,26,27,28];
+
+// ── STATE ─────────────────────────────────────────────────────
+let strokes = [];
+let facePts=null, prevFacePts=null;
+let posePts=null, prevPosePts=null;
+let capturedImage = null;
+
+const S = { START:'start', RECORDING:'recording', RESULT:'result' };
+let appState = S.START;
+let recordStart = 0;
+const REC_MS = 5000;
+let ringRaf = null;
+const CIRC = 2 * Math.PI * 20.2; // ≈ 126.9
+
+// ── P5 ────────────────────────────────────────────────────────
+const sketch = (p) => {
+  p.setup = () => {
+    const c = p.createCanvas(p.windowWidth, p.windowHeight);
+    c.parent('canvas-container');
+    p.background(6,8,7);
+  };
+  p.windowResized = () => p.resizeCanvas(p.windowWidth, p.windowHeight);
+
+  p.draw = () => {
+    // Fade — faster when not recording
+    p.fill(6,8,7, appState === S.RECORDING ? 10 : 28);
+    p.noStroke(); p.rect(0,0,p.width,p.height);
+
+    p.noFill();
+    for (let i=strokes.length-1; i>=0; i--) {
+      const s=strokes[i];
+      s.life -= s.decay;
+      if (s.life<=0) { strokes.splice(i,1); continue; }
+      p.stroke(s.r,s.g,s.b, Math.min(s.life,210));
+      p.strokeWeight(s.w);
+      if (s.pts) {
+        p.beginShape();
+        for (const [x,y] of s.pts) p.curveVertex(x,y);
+        p.endShape();
+      } else {
+        p.line(s.x1,s.y1,s.x2,s.y2);
+      }
+    }
+
+    if (appState === S.RECORDING) {
+      if (facePts) genFace(p);
+      if (posePts) genPose(p);
+    }
+  };
+};
+
+// ── FACE STROKES ──────────────────────────────────────────────
+function genFace(p) {
+  let motion=0;
+  if (prevFacePts) {
+    for (const i of [1,33,263,61,291,10,152]) {
+      if (!facePts[i]||!prevFacePts[i]) continue;
+      const dx=facePts[i][0]-prevFacePts[i][0], dy=facePts[i][1]-prevFacePts[i][1];
+      motion+=Math.sqrt(dx*dx+dy*dy);
+    }
+  }
+  const total = 3 + Math.floor(p.map(motion,0,25,0,7,true));
+  const keys=Object.keys(CONTOURS), wSum=keys.reduce((s,k)=>s+(FW[k]||1),0);
+  for (let n=0;n<total;n++) {
+    let r=Math.random()*wSum, feat=keys[0];
+    for (const k of keys){r-=(FW[k]||1); if(r<=0){feat=k;break;}}
+    const cont=CONTOURS[feat];
+    const segLen=Math.floor(p.random(3,Math.min(9,cont.length)));
+    const start=Math.floor(p.random(cont.length-segLen));
+    const pts2d=cont.slice(start,start+segLen).map(i=>facePts[i]).filter(Boolean);
+    if (pts2d.length<2) continue;
+    const col=PAL[Math.floor(p.random(PAL.length))];
+    const style=Math.random();
+    if (style<0.45) {
+      const tr=p.random(2,7);
+      const sp=pts2d.map(([x,y])=>[x+p.random(-tr,tr),y+p.random(-tr,tr)]);
+      strokes.push({pts:[sp[0],...sp,sp[sp.length-1]],r:col[0],g:col[1],b:col[2],w:p.random(1,3),life:p.random(180,280),decay:p.random(0.15,0.5)});
+    } else if (style<0.75) {
+      const a=pts2d[Math.floor(pts2d.length/2)];
+      const ang=p.random(-Math.PI*0.65,Math.PI*0.65), len=p.random(40,190), sp=p.random(0.3,1);
+      strokes.push({x1:a[0],y1:a[1],x2:a[0]+Math.cos(ang)*len*sp,y2:a[1]+Math.sin(ang)*len*(0.5+sp*0.5),r:col[0],g:col[1],b:col[2],w:p.random(1.5,4.5),life:p.random(160,255),decay:p.random(0.2,0.8)});
+    } else {
+      const off=[p.random(-20,20),p.random(-20,20)];
+      const sp=pts2d.map(([x,y])=>[x+off[0],y+off[1]]);
+      strokes.push({pts:[sp[0],...sp,sp[sp.length-1]],r:col[0],g:col[1],b:col[2],w:p.random(0.8,2),life:p.random(120,220),decay:p.random(0.1,0.4)});
+    }
+  }
+  prevFacePts=facePts;
+}
+
+// ── POSE STROKES ──────────────────────────────────────────────
+function genPose(p) {
+  let motion=0;
+  if (prevPosePts) {
+    for (const i of POSE_KEYS) {
+      if (!posePts[i]||!prevPosePts[i]) continue;
+      const dx=posePts[i][0]-prevPosePts[i][0], dy=posePts[i][1]-prevPosePts[i][1];
+      motion+=Math.sqrt(dx*dx+dy*dy);
+    }
+  }
+  const vis=POSE_KEYS.filter(i=>posePts[i]&&posePts[i][2]>0.4);
+  if (vis.length<2) return;
+  const total=1+Math.floor(p.map(motion,0,p.width*0.25,0,10,true));
+  for (let n=0;n<total;n++) {
+    const i=vis[Math.floor(p.random(vis.length))], pt=posePts[i];
+    const col=PAL[Math.floor(p.random(PAL.length))], r=Math.random();
+    if (r<0.4) {
+      const ang=p.random(-Math.PI*0.7,Math.PI*0.7), len=p.random(60,260);
+      strokes.push({x1:pt[0]+p.random(-20,20),y1:pt[1]+p.random(-20,20),x2:pt[0]+Math.cos(ang)*len,y2:pt[1]+Math.sin(ang)*len,r:col[0],g:col[1],b:col[2],w:p.random(1.5,5),life:p.random(160,255),decay:p.random(0.2,0.8)});
+    } else if (r<0.7&&vis.length>1) {
+      const j=vis[Math.floor(p.random(vis.length))], pt2=posePts[j];
+      const mp=[]; let cx=pt[0],cy=pt[1];
+      const segs=Math.floor(p.random(3,7));
+      for (let s=0;s<segs;s++){mp.push([cx,cy]);cx+=(pt2[0]-pt[0])/segs+p.random(-40,40);cy+=(pt2[1]-pt[1])/segs+p.random(-40,40);}
+      mp.push([pt2[0],pt2[1]]);
+      strokes.push({pts:[mp[0],...mp,mp[mp.length-1]],r:col[0],g:col[1],b:col[2],w:p.random(1,3.5),life:p.random(140,230),decay:p.random(0.2,0.7)});
+    } else {
+      const zp=[]; let zx=pt[0],zy=pt[1];
+      for (let s=0;s<Math.floor(p.random(4,9));s++){zp.push([zx,zy]);zx+=p.random(-60,60);zy+=p.random(-60,60);}
+      strokes.push({pts:[zp[0],...zp,zp[zp.length-1]],r:col[0],g:col[1],b:col[2],w:p.random(1,2.5),life:p.random(100,200),decay:p.random(0.3,1)});
+    }
+  }
+  prevPosePts=posePts;
+}
+
+// ── SCREENS ───────────────────────────────────────────────────
+function showScreen(name) {
+  appState = name;
+  ['start','recording','result'].forEach(id => {
+    const el = document.getElementById('screen-'+id);
+    el.classList.toggle('hidden', id !== name);
+  });
+  document.getElementById('countdown-ring').style.display = name==='recording' ? 'flex' : 'none';
+}
+
+// ── RECORDING ─────────────────────────────────────────────────
+function startRecording() {
+  strokes = [];
+  prevFacePts = null; prevPosePts = null;
+  // Clear canvas
+  const c = document.querySelector('#canvas-container canvas');
+  if (c) { const ctx=c.getContext('2d'); ctx.fillStyle='rgb(6,8,7)'; ctx.fillRect(0,0,c.width,c.height); }
+  recordStart = Date.now();
+  showScreen(S.RECORDING);
+  tickRing();
+}
+
+function tickRing() {
+  const elapsed = Date.now() - recordStart;
+  const remaining = Math.max(0, REC_MS - elapsed);
+  const secs = Math.ceil(remaining/1000);
+  const pct = elapsed/REC_MS;
+  document.getElementById('ring-prog').style.strokeDashoffset = CIRC*(1-pct);
+  document.getElementById('ring-num').textContent = secs;
+  if (elapsed >= REC_MS) { onRecordingDone(); return; }
+  ringRaf = requestAnimationFrame(tickRing);
+}
+
+function onRecordingDone() {
+  // Capture small image
+  const src = document.querySelector('#canvas-container canvas');
+  const small = document.createElement('canvas');
+  // Пълна HD резолюция — Cloudinary няма лимит
+  const scale = Math.min(1, 1920 / src.width);
+  small.width  = Math.round(src.width  * scale);
+  small.height = Math.round(src.height * scale);
+  small.getContext('2d').drawImage(src, 0, 0, small.width, small.height);
+  capturedImage = small.toDataURL('image/jpeg', 0.92);
+  console.log('Captured:', Math.round(capturedImage.length/1024) + 'KB');
+
+  // Show result screen
+  document.getElementById('email-input').value = '';
+  document.getElementById('send-status').textContent = '';
+  document.getElementById('btn-send').disabled = false;
+  showScreen(S.RESULT);
+}
+
+// ── EMAIL ─────────────────────────────────────────────────────
+async function sendEmail() {
+  const email  = document.getElementById('email-input').value.trim();
+  const status = document.getElementById('send-status');
+
+  if (!email.includes('@')) {
+    status.textContent = 'Въведи валиден имейл адрес.';
+    status.style.color = '#ff5533';
+    return;
+  }
+
+  document.getElementById('btn-send').disabled = true;
+
+  try {
+    // Стъпка 1 — качи в Cloudinary, получи публичен URL
+    status.textContent = 'Качва изображението…';
+    status.style.color = 'rgba(255,255,255,0.4)';
+
+    const formData = new FormData();
+    formData.append('file', capturedImage);
+    formData.append('upload_preset', CLOUDINARY_PRESET);
+
+    const res = await fetch(
+      `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD}/image/upload`,
+      { method: 'POST', body: formData }
+    );
+    const data = await res.json();
+    if (!data.secure_url) throw new Error('Cloudinary: ' + JSON.stringify(data.error));
+    const imageUrl = data.secure_url;
+
+    // Стъпка 2 — изпрати имейл с нормален URL (не base64)
+    status.textContent = 'Изпраща имейл…';
+    await emailjs.send(EMAILJS.serviceId, EMAILJS.templateId, {
+      to_email:   email,
+      image_url:  imageUrl,
+    }, { publicKey: EMAILJS.publicKey });
+
+    status.textContent = '✓ Изпратено! Провери пощата си. Провери и в папка СПАМ.';
+    status.style.color = '#88ffaa';
+    setTimeout(goToStart, 3000);
+
+  } catch(e) {
+    console.error(e);
+    status.textContent = 'Грешка: ' + (e.message || JSON.stringify(e));
+    status.style.color = '#ff5533';
+    document.getElementById('btn-send').disabled = false;
+  }
+}
+
+function goToStart() {
+  showScreen(S.START);
+}
+
+// ── MEDIAPIPE ─────────────────────────────────────────────────
+async function initTracking() {
+  const video = document.getElementById('video-hidden');
+
+  const faceMesh = new FaceMesh({ locateFile: f=>`https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}` });
+  faceMesh.setOptions({ maxNumFaces:1, refineLandmarks:true, minDetectionConfidence:0.5, minTrackingConfidence:0.5 });
+  faceMesh.onResults(res => {
+    if (res.multiFaceLandmarks?.[0]) {
+      const W=window.innerWidth, H=window.innerHeight;
+      facePts = res.multiFaceLandmarks[0].map(lm=>[(1-lm.x)*W, lm.y*H]);
+      document.getElementById('dot').className='on';
+    } else {
+      facePts=null;
+      document.getElementById('dot').className='';
+    }
+  });
+
+  const pose = new Pose({ locateFile: f=>`https://cdn.jsdelivr.net/npm/@mediapipe/pose/${f}` });
+  pose.setOptions({ modelComplexity:1, smoothLandmarks:true, minDetectionConfidence:0.5, minTrackingConfidence:0.5 });
+  pose.onResults(res => {
+    if (res.poseLandmarks) {
+      const W=window.innerWidth, H=window.innerHeight;
+      posePts = res.poseLandmarks.map(lm=>[(1-lm.x)*W, lm.y*H, lm.visibility]);
+    } else posePts=null;
+  });
+
+  let frame=0;
+  const cam = new Camera(video, {
+    onFrame: async () => {
+      if (frame%2===0) await faceMesh.send({image:video});
+      else             await pose.send({image:video});
+      frame++;
+    },
+    width:640, height:480,
+  });
+  cam.start();
+}
+
+// ── EVENTS ────────────────────────────────────────────────────
+document.getElementById('btn-start').addEventListener('click', startRecording);
+document.getElementById('btn-send').addEventListener('click', sendEmail);
+document.getElementById('btn-skip').addEventListener('click', goToStart);
+document.getElementById('email-input').addEventListener('keydown', e=>{ if(e.key==='Enter') sendEmail(); });
+
+// Init tracking on load (runs in background always)
+initTracking();
+new p5(sketch);
+</script>
+</body>
+</html>
